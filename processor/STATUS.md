@@ -1,21 +1,20 @@
 # Simplistic Processing Engine
 
-## Project Status & Integration Report, HDL 4321 Spring 2026
+## Project Status & Integration Report, HDL 4321 Spring 2026 (updated December 2026)
 
-> **Current milestone:** Stage 2 (WRITEBACK sub-FSM) is implemented on the `stage-2` branch and the
-> full program passes the grading block in simulation (STOP reached at t=1885 ns).
+> **Current milestone:** Stage 2 is complete. The full program runs to `STOP` at t = 1885 ns and the
+> grading block reports `Project PASSED memory check` (section 5).
 
-> **Stage 2 changes (branch `stage-2`):**
-> - `fsm.sv`: `bus_out`/`bus_drive` bus driver; WRITEBACK sub-FSM (WB_DISPATCH, WB_ALU_S1, WB_ALU_S2,
->   WB_ALU_TRIG, WB_ALU_WAIT, WB_ALU_READ, WB_MEM_WRITE, WB_PC_ADV); MScaleImm uses src2 as the immediate;
->   branches compare temp1/temp2 (BEQ/BNE full word, BLT/BGT signed LSW) and jump to PC +/- dest[6:0],
->   with dest[7] as the sign.
-> - `top.sv`: MainMemory connects straight to the DataBus. The old MainDataout net was z during writes,
->   which is why writes latched z.
-> - `params.vh`: Instruct3 and Instruct8 destinations moved to the bit-7 register encoding (80h, 81h);
->   BNE and BGT opcodes added.
+> **What changed in Stage 2:**
+> - `fsm.sv`: a registered bus driver (`bus_out`, `bus_drive`) and the WRITEBACK sub-FSM: ALU dispatch,
+>   result read-back, register and memory writes, and branch evaluation. MScaleImm takes `src2` as the immediate.
+> - `top.sv`: MainMemory connects straight to the DataBus. Before, its data port was a separate `MainDataout`
+>   net that only memory's own read tristate drove, so during a write it was `z` and every write stored `z`.
+>   This, not only the NBA timing race in the Stage 1 notes, was what blocked memory writes.
+> - `params.vh`: Instruct3 and Instruct8 destinations moved to the bit-7 register encoding (`10h` -> `80h`,
+>   `11h` -> `81h`), finishing the change already made to Instruct11 and Instruct12. BNE and BGT opcodes added.
 >
-> The Stage 1 report below is kept unchanged for reference.
+> Sections 1-4 are the Stage 1 report, with sections 2 and 3 updated where Stage 2 changed them.
 
 ---
 
@@ -38,7 +37,7 @@ Refer to the README for a high-level overview of the project.
 | Integer ALU          | Verified    | Negedge-clocked. Supports Iadd, Isub, Imult, Idiv on 16-bit LSW operands.                                               |
 | Instruction ROM      | Verified    | Encodes 13 instructions matching the CPU operation sequence from the spec.                                              |
 | EXECUTE sub-FSM      | Verified    | Six sub-states with correct 2-cycle memory read latency.                                                                |
-| WRITEBACK sub-FSM    | Verified (stage-2) | ALU dispatch, result read-back, register/memory writes, and branching. Full program passes the grader. |
+| WRITEBACK sub-FSM    | Verified    | ALU dispatch, result read-back, register/memory writes, and branching. Full program passes the grader. |
 
 ---
 
@@ -66,10 +65,10 @@ EX_READ1 (posedge N+2)  Dataout stable — FSM samples operand 1
 (mirrored for the second operand via EX_WAIT2 and EX_READ2)
 ```
 
-### 3.3 ALU Dispatch Protocol (designed, not in submitted files)
+### 3.3 ALU Dispatch Protocol (implemented in Stage 2, as designed)
 
 Both ALUs are negedge-clocked. A value the FSM drives at posedge N is stable before the negedge that follows, so each ALU register write takes only one FSM cycle. The
-dispatch sequence for any ALU operation would be:
+dispatch sequence for any ALU operation is:
 
 1. `WB_DISPATCH`: Write opcode to `AluStatusIn` at `0x2000` or `0x3000`.
 2. `WB_ALU_S1`: Write resolved src1 to `Source1`.
@@ -77,20 +76,30 @@ dispatch sequence for any ALU operation would be:
 4. `WB_ALU_TRIG`: Write trigger to `ALU_Result` offset; ALU computes on the next negedge.
 5. `WB_ALU_WAIT`: Release `nWrite`; assert `nRead` for the Result register.
 6. `WB_ALU_READ`: Sample `Dataout` and route to a register or memory destination.
+7. `WB_MEM_WRITE` (memory destinations only): the result is loaded straight into `bus_out` in `WB_ALU_READ`
+   and driven with `nWrite` low; MainMemory latches it on the rising edge that ends this state, then the bus is released.
 
-### 3.4 Branch Handling (designed, not in submitted files)
+Opcodes `1xh` go to the integer ALU at `0x3000`; all other non-branch opcodes go to the matrix ALU at `0x2000`.
 
-Branching is evaluated directly from the two resolved operands in `WB_DISPATCH`. The branch offset is either a sign-extended 8-bit immediate from the `dest` field or
-the lower 16 bits of an internal register. The target address is `pc_inc + offset`. If no branch is taken, `pc_next` is set to `pc_inc`.
+### 3.4 Branch Handling (implemented in Stage 2, with a different offset rule)
 
-### 3.5 Bus Drive Architecture (designed, not in submitted files)
+Branching is evaluated directly from the two resolved operands (`temp1`, `temp2`); branches skip the ALU and go from `WB_DISPATCH` to `WB_PC_ADV`.
+`BEQ`/`BNE` compare all 256 bits and `BLT`/`BGT` compare the signed low 16 bits.
 
-The current file holds the bus at `'z` permanently (`assign Dataout = 'z`). The Stage 2 design replaces this with two registered signals — `bus_out` and `bus_drive` —
-gated as `assign Dataout = bus_drive ? bus_out : 'z`, releasing the bus during read cycles so memory and ALU modules can drive it.
+The offset rule changed from the original design (`pc_inc + offset`, with an `81h` offset meaning register R1). Under that rule Instruct5 skips the
+transpose and Instruct7 never branches back, so `MEM[5]` fails. The implemented rule is: `dest` is a sign-magnitude offset (`dest[7]` = backwards),
+and the taken target is the **current** PC +/- `dest[6:0]`. With it, Instruct5 (`BLT`, `+1`) and Instruct7 (`BEQ`, `81h` = -1) give the grader's
+values. This was also checked with Instruct5's offset changed to `+2`: the transpose is skipped, `BEQ` is taken back to it, and the program still passes.
+
+### 3.5 Bus Drive Architecture (implemented in Stage 2, as designed)
+
+Two registered signals, `bus_out` and `bus_drive`, gated as `assign Dataout = bus_drive ? bus_out : 'z`. `bus_drive` is high only in the
+write states (ALU writes and the memory write), so memory and the ALUs can drive the bus during read cycles. The simulation shows no bus
+contention: the only `x` on the DataBus is before reset.
 
 ---
 
-## 4. Simulation Transcript
+## 4. Stage 1 Simulation Transcript (historical)
 
 Full program execution with the Stage 1 FSM. The grading testbench starts when `Bus=ff000000` appears at t=1215ns. Memory locations 2–6 and internal registers are wrong
 because WRITEBACK does not yet write results.
@@ -218,3 +227,73 @@ Project did not return the proper values
 All failures are exclusively due to WRITEBACK being a skeleton with no results are written anywhere.
 Locations 0, 1, 7, 8, 9, 11, and 12 pass because they are read-only or pre-initialised to the
 correct values and were never overwritten.
+
+---
+
+## 5. Stage 2 Simulation
+
+Run with `make verilog` on the Stage 2 code. Each instruction's start is the time `instr` latched it.
+
+| Start (ns) | Instruction | Mnemonic | Cycles to next |
+|-----------:|-------------|----------|---------------:|
+| 25   | `03020001` | MAdd MEM[02] = MEM[00] + MEM[01]            | 17 |
+| 195  | `0603000a` | MScale MEM[03] = MEM[00] x MEM[0A]          | 17 |
+| 365  | `10800a0b` | Iadd R0 = MEM[0A] + MEM[0B]                 | 16 |
+| 525  | `04040300` | MSub MEM[04] = MEM[03] - MEM[00]            | 17 |
+| 695  | `22010403` | BLT MEM[04] < MEM[03]: taken, PC 4 -> 5     | 11 |
+| 805  | `05050200` | MTranspose MEM[05] = MEM[02]^T              | 17 |
+| 975  | `21810805` | BEQ MEM[08] == MEM[05]: not taken, PC 6 -> 7 | 11 |
+| 1085 | `07810308` | MScaleImm R1 = MEM[03] x 8                  | 14 |
+| 1225 | `00060405` | MMult1 MEM[06] = MEM[04] x MEM[05]          | 17 |
+| 1395 | `120a0100` | Imult MEM[0A] = MEM[01] x MEM[00]           | 17 |
+| 1565 | `11820a01` | Isub R2 = MEM[0A] - MEM[01]                 | 16 |
+| 1725 | `130c820a` | Idiv MEM[0C] = R2 / MEM[0A]                 | 16 |
+| 1885 | `ff000000` | STOP                                        | -  |
+
+### Memory dump & grading result (t=1885ns)
+
+The dump is verbatim; the per-location `is Correct` lines are condensed to two.
+
+```
+memory location 0 = 000e000c0008000d00080010000f0009000b000800060007000c0005000c0008
+memory location 1 = 000a000500070009000c0004000e00020007000600070008000c000700040009
+memory location 2 = 00180011000f001600140014001d000b0012000e000d000f0018000c00100011
+memory location 3 = 002a00240018002700180030002d001b00210018001200150024000f00240018
+memory location 4 = 001c00180010001a00100020001e001200160010000c000e0018000a00180010
+memory location 5 = 001800140012001800110014000e000c000f001d000d00100016000b000f0011
+memory location 6 = 076406fe059e067a06ee07ec05740612050804ee03da047e05b2061004640548
+memory location 7 = 0000000000000000000000000000000000000000000000000000000000000000
+memory location 8 = 0000000000000000000000000000000000000000000000000000000000000000
+memory location 9 = 0000000000000000000000000000000000000000000000000000000000000000
+memory location 10 = 0000000000000000000000000000000000000000000000000000000000000048
+memory location 11 = 000000000000000000000000000000000000000000000000000000000000000c
+memory location 12 = 0000000000000000000000000000000000000000000000000000000000000000
+memory location 13 = 0000000000000000000000000000000000000000000000000000000000000000
+Internal Reg location 0 = 000000000000000000000000000000000000000000000000000000000000000f
+Internal reg location 1 = 0150012000c0013800c00180016800d8010800c0009000a801200078012000c0
+Internal reg location 2 = 000000000000000000000000000000000000000000000000000000000000003f
+Internal reg location 3 = 0000000000000000000000000000000000000000000000000000000000000000
+
+memory locations 0-12 are Correct
+Internal reg locations 0-2 are Correct
+
+********************************************
+ Project PASSED memory check
+********************************************
+```
+
+---
+
+## 6. Open Items
+
+- **Untested paths:** `BNE`, `BGT`, register-to-register matrix operations, and branches on register operands are implemented
+  but not exercised by the provided program.
+- **`EX_READ1`** assigns `nRead <= 1` and then `nRead <= 0` when both operands are in memory; the second wins, so the bus is
+  not released between the two reads. It works, but the comment says otherwise.
+- **Fetch's `addr` and `rd` outputs** are not connected. The FSM drives the address itself (`1000h` in `RESET`, then
+  `{1h, pc_after}` in `WB_PC_ADV`).
+- **`typedef enum`** is used for `state`, `ex_state` and `wb_state`. Converting them to `localparam` would match the
+  Vivado-compatible style used elsewhere.
+- **Instruction comments:** Instruct7's comment says `!=` but the opcode is `BEQ`, which is the one that lets the program
+  finish (a `BNE` there would loop forever). Instruct12's comment says `0x0B`; the encoding and the grader use `0x0C`.
+- **Not synthesized.** `MMult1` computes 64 multiplies on one clock edge, which is fine in simulation but large in hardware.

@@ -1,12 +1,29 @@
 # Simplistic Processing Engine
 
+A memory-mapped, bus-based processor in SystemVerilog: a 256-bit data bus, a 16-bit address bus,
+a matrix ALU for 4x4 matrices of 16-bit elements, an integer ALU, and a finite-state execution engine.
+Built as the final project for HDL 4321 (Spring 2026) and finished afterwards as a personal project.
+
+## Status
+
+- **Complete in simulation.** The full 13-instruction program runs to `STOP` at t = 1885 ns, and the
+  grading block in `top.sv` reports `Project PASSED memory check`: all 13 main-memory words and
+  the three checked internal registers match.
+- **Stage 1** (operand resolution) and **Stage 2** (ALU dispatch, result write-back, branching) are
+  both implemented. See [Implementation](#implementation) for how the engine works and
+  [`processor/STATUS.md`](processor/STATUS.md) for the development log and transcripts.
+- **Tested so far:** the provided program only. `BNE`, `BGT`, register-to-register matrix operations
+  and branches on register operands are implemented but not yet exercised by a test program.
+
 ## Table of Contents
 
+- [Status](#status)
 - [Overview](#overview)
 - [Project Details](#project-details)
 - [How It Operates](#how-it-operates)
 - [CPU Operation](#cpu-operation)
 - [Input Data](#input-data)
+- [Implementation](#implementation)
 - [Testing](#testing)
 - [Deliverables](#deliverables)
 - [Repository Layout](#repository-layout)
@@ -78,9 +95,9 @@ appropriate size matrix
 
 ## Architecture
 
-![System Architecture](processor/docs/figs/arch.png "System Architecture")
-
-The system is architected to be 256 bits
+The system is architected to be 256 bits wide. One execution engine is the only bus master: it
+drives the address bus and `nRead`/`nWrite`, and every other module is a memory-mapped device
+selected by `address[15:12]`. See [Implementation](#implementation) for the details.
 
 ## Memory Organization
 
@@ -229,6 +246,68 @@ must be written to operate on these values
 
 ***
 
+## Implementation
+
+This section describes the code as it is, not the assignment.
+
+### Modules
+
+| Module | File | Role |
+|--------|------|------|
+| `Execution` (U3) | `src/cpu/fsm.sv` | The only bus master. One `always_ff` holds the state machine and every CPU register: `address`, `nRead`, `nWrite`, `temp1`, `temp2`, `bus_out`, `bus_drive`, `pc_next`, `pc_we`, and `InternalReg[0:3]`. |
+| `PC` | `src/cpu/pc.sv` | `pc_curr` register; loads `pc_next` when `pc_we` is high; `pc_inc = pc_curr + 1`. |
+| `Decode` | `src/mem/decode.sv` | Maps `address[15:12]` to a device id (`did`) and `hit` while a read or write is active. Used by Fetch. |
+| `Fetch` | `src/cpu/fetch.sv` | Latches `DataBus[31:0]` into `instr` and raises `valid` when the ROM is being read. |
+| `MainMemory` (U2) | `src/mem/mem.sv` | 14 x 256-bit words, indexed by `address[3:0]`. Rising-edge read (`MemToOutput`) and write. |
+| `InstructionMemory` (U1) | `src/mem/instr.sv` | 15 x 32-bit ROM, loaded from `params.vh` on reset. Falling-edge output; `top.sv` zero-extends it onto the bus. |
+| `MatrixALU` (U4), `IntegerAlu` (U5) | `src/alu/matrix.sv`, `src/alu/int.sv` | Falling-edge register files on the bus (see the ALU register map below). |
+
+### Instruction encoding
+
+`opcode[31:24] | dest[23:16] | src1[15:8] | src2[7:0]`
+
+- **Operands:** bit 7 set selects internal register `R[bits 1:0]` (`80h`-`83h`). Bit 7 clear selects
+  main-memory word `{0h, bits 6:0}`.
+- **MScaleImm (07h):** `src2` is the immediate value itself, not an address.
+- **Branches (2xh):** `dest` is the offset in sign-magnitude, so bit 7 set means backwards
+  (`81h` = -1). Taken target = current PC +/- `dest[6:0]`, otherwise PC + 1.
+  `BEQ`/`BNE` compare all 256 bits; `BLT`/`BGT` compare the signed low 16 bits.
+- **Opcode routing:** `FFh` halts. `1xh` goes to the integer ALU (`3000h`), and every other
+  non-branch opcode goes to the matrix ALU (`2000h`).
+
+### ALU register map (both ALUs)
+
+| Offset | Write | Read |
+|--------|-------|------|
+| 0 | opcode (`DataBus[7:0]`) | 0 |
+| 2 | src1 | 0 |
+| 3 | src2 | 0 |
+| 4 | trigger: `result <= op(src1, src2)` on the falling edge | result |
+
+### Execution FSM
+
+| State | Sub-states | What happens |
+|-------|------------|--------------|
+| `RESET` | | Address = `1000h`, `nRead` = 0 |
+| `FETCH` | | Wait for Fetch's `valid`; `instr` holds the instruction |
+| `DECODE` | | `FFh` goes to `HALT`; otherwise release the bus and enter `EXECUTE` |
+| `EXECUTE` | `EX_IDLE`, `EX_WAIT1`, `EX_READ1`, `EX_WAIT2`, `EX_READ2`, `EX_READY` | Resolve src1 into `temp1` and src2 into `temp2`. A memory operand takes a WAIT and a READ cycle (two-cycle memory latency); a register or immediate operand takes none. |
+| `WRITEBACK` | `WB_DISPATCH`, `WB_ALU_S1`, `WB_ALU_S2`, `WB_ALU_TRIG`, `WB_ALU_WAIT`, `WB_ALU_READ`, `WB_MEM_WRITE`, `WB_PC_ADV` | Write opcode, `temp1`, `temp2` and the trigger to the ALU, one per cycle. Read the result back into `R[dest]`, or drive it to main memory. Branches skip straight to `WB_PC_ADV`, which loads `pc_next` and the next fetch address. |
+| `HALT` | | `nRead` = `nWrite` = 1, bus released |
+
+### Bus protocol
+
+- **Reads:** the engine sets the address and `nRead` = 0, and the selected device drives the
+  DataBus. Main memory needs two rising edges, the ROM and ALUs one.
+- **Writes:** the engine sets the address, `nWrite` = 0, `bus_out`, and `bus_drive` = 1
+  (`Dataout = bus_drive ? bus_out : 'z`). The ALUs latch on the next falling edge; main memory on
+  the next rising edge.
+- **Timing:** every engine output is registered on the rising edge, so what a state assigns
+  appears on the bus in the next cycle. Instruction 0 (`MAdd`, memory source and destination)
+  takes 17 cycles from its first FETCH to the next instruction's first FETCH.
+
+***
+
 ## Testing
 
 A top module and testbench is **provided by the professor** to test the design.
@@ -272,42 +351,38 @@ The following must be submitted for grading:
 Processor
 ├── Makefile
 └── processor
-    ├── build
-    │   ├── out/   # Output files
-    │   └── sim/   # Simulation files
+    ├── build             # Generated by make (ignored by git)
+    │   ├── out/          # Compiled simulation
+    │   └── sim/          # Waveform dump (dump.vcd)
     ├── pkgs
-    │   └── params.vh # Global parameters
+    │   └── params.vh     # Widths, module ids, ALU offsets, opcodes, instruction ROM contents
     ├── src
     │   ├── alu
-    │   │   ├── int.sv  # Integer ALU
+    │   │   ├── int.sv    # Integer ALU
     │   │   └── matrix.sv # Matrix ALU
     │   ├── cpu
-    │   │   ├── fetch.sv  # Fetch stage
-    │   │   ├── fsm.sv    # Execution FSM
-    │   │   ├── opmux.sv  # Operand multiplexer
-    │   │   ├── pc.sv     # Program counter
-    │   │   └── reg.sv    # Register file
+    │   │   ├── fetch.sv  # Instruction latch and valid flag
+    │   │   ├── fsm.sv    # Execution engine (state machine, registers, bus driver)
+    │   │   └── pc.sv     # Program counter
     │   └── mem
-    │       └── decode.sv # Memory decoder
+    │       ├── decode.sv # Address decoder (used by fetch)
+    │       ├── instr.sv  # Instruction ROM
+    │       └── mem.sv    # Main memory
     ├── tb
-    │   └── tb.sv         # Testbench
-    ├── top.sv            # Top module
+    │   └── tb.sv         # Clock and reset
+    ├── STATUS.md         # Development log, design decisions, transcripts
+    ├── top.sv            # Top module and grading block
     └── verilog.mk        # Verilog Makefile
 ```
 
 ## About the Layout
 
-- The project is dicided across 3 main parts:
-  - `build` contains the output files
+- The project is divided into 3 main parts:
+  - `build` contains the generated output files
   - `src` contains the main modules of the project
   - `tb` contains the testbench for the project
-The System Verilog files are commanded by the `verilog.mk` file. Two
-commands can proceed the main build process:
-  - `DIR` is the path to the current directory of the Makefile. This is used in
-    conjunction with the `latex.mk` file to build the documentation per directory
-  - `DATA` is the path to the data file (the simulation output), without an extension,
-    that is used in conjunction with the `verilog.mk` file to analyze the System Verilog
-    files via GTKwave
+- The System Verilog files are built by `verilog.mk`. `DATA` is the name of the waveform file
+  (without extension) that `make verilog.sim` opens in GTKWave.
 
 ***
 
@@ -319,12 +394,6 @@ commands can proceed the main build process:
 
 - `make` for Makefile automation.
 
-### LaTeX
-
-- `texlive` for LaTeX compilation.
-- `pdflatex` for LaTeX compilation (Generating the PDF).
-- `bibtex` for BibTeX integration (Listing any references).
-
 ### System Verilog
 
 - `iverilog` for System Verilog compilation.
@@ -335,14 +404,11 @@ commands can proceed the main build process:
 
 ### About the Makefiles
 
-- There is a Master Makefile that is used to build and compile the two sections of the
-project—either the processor or the documentation—using the appropriate sub-makefiles.
-- For building documentation files, the `DIR` variable must be set to the
-path to the desired directory.
-- For building System Verilog files, there is no sub-command needed until the simulation
-phase is reached.
-- For running the simulation, the `DATA` variable must be set to the path to the
-data file for the simulation.
+- The master Makefile in the root forwards to `processor/verilog.mk`.
+- `make verilog` compiles with `iverilog -g2012`, runs the simulation (the console transcript
+  ends with the grading result), and moves `dump.vcd` into `processor/build/sim/`.
+- For viewing the waveform, the `DATA` variable must be set to the waveform name
+  (for example `make verilog.sim DATA=dump`).
 
 ### Master Makefile Commands
 
@@ -350,13 +416,10 @@ data file for the simulation.
 
 | Command              | Description                                                    |
 |----------------------|----------------------------------------------------------------|
-| `make help`          | Display available targets for both tex and sv files.           |
-| `make latex`         | Build the documentation files. Note that `DIR` must be set.    |
-| `make latex.open`    | Open the documentation files. Note that `DIR` must be set.     |
-| `make latex.clean`   | Clean the documentation files. Note that `DIR` must be set.    |
-| `make verilog`       | Build the System Verilog files.                                |
-| `make verilog.clean` | Clean the System Verilog files.                                |
-| `make verilog.sim`   | Run the System Verilog files. Note that `DATA` must be set.    |
+| `make help`          | Display the available targets.                                 |
+| `make verilog`       | Build and run the simulation.                                  |
+| `make verilog.clean` | Remove the build directory.                                    |
+| `make verilog.sim`   | Open a waveform in GTKWave. Note that `DATA` must be set.      |
 
 - If anything is unclear, use the `help` command for the master Makefile and refer to the
 table above
