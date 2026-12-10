@@ -21,10 +21,8 @@ module top ();
                      : 'z;
 
     // Main Memory
-    tri [DATA_W-1:0] MainDataout;
-    assign DataBus = (address[ADDR_W-1:LOCAL_W] == MainMem && !nRead)
-                     ? MainDataout                                // 256'b0
-                     : 'z;
+    // Connected straight to the DataBus (as in the provided top): mem.sv gates its own
+    // read tristate, and a write must see the DataBus to latch what the CPU drives.
 
     // Failure flag
     logic Fail;
@@ -39,7 +37,7 @@ module top ();
 
     MainMemory U2(
         .Clk(Clk),
-        .Dataout(MainDataout),
+        .Dataout(DataBus),
         .address(address),
         .nRead(nRead),
         .nWrite(nWrite),
@@ -80,9 +78,9 @@ module top ();
 
     // DEBUG
     always @(posedge Clk) begin
-        $display("t=%0t addr=%h nRead=%b nWrite=%b | Bus=%h | Instr=%h | Mem=%h",
+        $display("t=%0t addr=%h nRead=%b nWrite=%b | Bus=%h | Instr=%h",
                 $time, address, nRead, nWrite,
-                DataBus[31:0], InstrDataout, MainDataout[31:0]);
+                DataBus[31:0], InstrDataout);
     end
 
     always @(DataBus) begin // this block checks to make certain the proper data is in the memory
