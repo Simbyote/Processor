@@ -2,10 +2,20 @@
 
 ## Project Status & Integration Report, HDL 4321 Spring 2026
 
-> **Current milestone:** Stage 1 (operand resolution) is complete and simulation-verified. Stage 2
-> is designed but not in the submitted file due to an unresolved timing issue among current files.
+> **Current milestone:** Stage 2 (WRITEBACK sub-FSM) is implemented on the `stage-2` branch and the
+> full program passes the grading block in simulation (STOP reached at t=1885 ns).
 
-> **Remaining work:** Implement the WRITEBACK sub-FSM, fix a memory write timing race blocking Stage 2.
+> **Stage 2 changes (branch `stage-2`):**
+> - `fsm.sv`: `bus_out`/`bus_drive` bus driver; WRITEBACK sub-FSM (WB_DISPATCH, WB_ALU_S1, WB_ALU_S2,
+>   WB_ALU_TRIG, WB_ALU_WAIT, WB_ALU_READ, WB_MEM_WRITE, WB_PC_ADV); MScaleImm uses src2 as the immediate;
+>   branches compare temp1/temp2 (BEQ/BNE full word, BLT/BGT signed LSW) and jump to PC +/- dest[6:0],
+>   with dest[7] as the sign.
+> - `top.sv`: MainMemory connects straight to the DataBus. The old MainDataout net was z during writes,
+>   which is why writes latched z.
+> - `params.vh`: Instruct3 and Instruct8 destinations moved to the bit-7 register encoding (80h, 81h);
+>   BNE and BGT opcodes added.
+>
+> The Stage 1 report below is kept unchanged for reference.
 
 ---
 
@@ -28,7 +38,7 @@ Refer to the README for a high-level overview of the project.
 | Integer ALU          | Verified    | Negedge-clocked. Supports Iadd, Isub, Imult, Idiv on 16-bit LSW operands.                                               |
 | Instruction ROM      | Verified    | Encodes 13 instructions matching the CPU operation sequence from the spec.                                              |
 | EXECUTE sub-FSM      | Verified    | Six sub-states with correct 2-cycle memory read latency.                                                                |
-| WRITEBACK sub-FSM    | Not Started | Skeleton only — advances PC with no computation. ALU dispatch, bus writes, and branching are not in the submitted file. |
+| WRITEBACK sub-FSM    | Verified (stage-2) | ALU dispatch, result read-back, register/memory writes, and branching. Full program passes the grader. |
 
 ---
 
