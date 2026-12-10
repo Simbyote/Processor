@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<meta name="claude:search" content="Interactive block-diagram viewer for a hardware and software code base. Pick a module or class to see it drawn as a block with inputs on the left, outputs on the right, its sub-blocks and processes inside, and wires between them; a datasheet panel lists ports, parameters, what the block does and its source. Similar to a schematic browser or RTL hierarchy viewer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+/* VOICE work: an engineering datasheet, quiet and exact
+   IDEA the block-diagram page of a chip datasheet, with a schematic sheet frame
+   PICTURE the selected module drawn live: pins on the frame, sub-blocks and processes wired inside
+   COLOUR aluminium ground, black ink, steel blue for processes, orange pointer for what you touch; night graphite
+   TYPE Geist for prose and titles, Geist Mono for signal names
+   LAYOUT rail of blocks left, diagram centre, datasheet right; below 980px the datasheet drops under the diagram, below 640px the rail folds */
+:root{color-scheme:light dark;
+--bg:light-dark(#e9eaec,#141517);--sheet:light-dark(#f6f6f7,#1c1d20);--card:light-dark(#ffffff,#24262a);
+--ink:light-dark(#111214,#eceef1);--mute:light-dark(#5d6168,#9aa0a8);--rule:light-dark(#c9ccd1,#33363c);
+--proc:light-dark(#2b5fc4,#7ea6ff);--procbg:light-dark(#eef3fd,#1d2638);--hot:#ff4f00;--hub:light-dark(#fff,#141517);
+--mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+.app{display:grid;grid-template-columns:260px minmax(0,1fr) 380px;grid-template-rows:auto minmax(0,1fr);height:100%}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:10px 16px;border-bottom:1px solid var(--rule);background:var(--sheet)}
+header h1{font-size:20px;line-height:1.1;margin:0;font-weight:600;letter-spacing:-.01em}
+.crumbs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:14px;color:var(--mute)}
+.crumbs a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--rule)}
+.crumbs a:hover{border-color:var(--hot)}
+.tools{margin-left:auto;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.btn{min-height:36px;padding:4px 12px;border:1px solid var(--rule);background:var(--card);border-radius:6px;cursor:pointer}
+.btn:hover{border-color:var(--ink)}
+.btn[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+select{min-height:36px;border:1px solid var(--rule);background:var(--card);border-radius:6px;padding:4px 8px}
+nav{overflow:auto;border-right:1px solid var(--rule);padding:12px 10px 24px;background:var(--sheet)}
+nav input{width:100%;font-size:16px;padding:8px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--card)}
+nav h2{font-size:13px;font-weight:600;color:var(--mute);margin:16px 6px 4px}
+nav ul{list-style:none;margin:0;padding:0}
+nav ul ul{padding-left:14px;border-left:1px solid var(--rule);margin-left:9px}
+nav a{display:flex;gap:6px;align-items:baseline;padding:3px 6px;border-radius:4px;color:var(--ink);text-decoration:none;font-size:14px}
+nav a:hover{background:var(--card)}
+nav a.on{background:var(--ink);color:var(--bg)}
+nav a .k{font:12px var(--mono);color:var(--mute);flex:none}
+nav a.on .k{color:inherit;opacity:.7}
+nav a .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fig{position:relative;overflow:hidden;background:var(--bg);touch-action:none;cursor:grab}
+.fig.drag{cursor:grabbing}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.zoom{position:absolute;right:12px;bottom:12px;display:flex;gap:6px}
+.zoom .btn{width:40px;padding:0;font-size:18px}
+.legend{position:absolute;left:12px;bottom:12px;display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--mute);background:color-mix(in srgb,var(--bg) 85%,transparent);padding:4px 8px;border-radius:6px;max-width:calc(100% - 160px)}
+.legend i{display:inline-block;width:14px;height:10px;border:1.5px solid var(--ink);margin-right:5px;vertical-align:-1px;border-radius:2px}
+.legend i.p{border-color:var(--proc);background:var(--procbg);border-radius:5px}
+.legend i.h{border-radius:6px;background:var(--hub)}
+.legend i.w{border:0;border-top:3px solid var(--ink);height:0;vertical-align:3px}
+.tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--bg);font:13px var(--mono);padding:4px 8px;border-radius:4px;white-space:nowrap;display:none;z-index:3}
+aside{overflow:auto;border-left:1px solid var(--rule);background:var(--sheet);padding:16px 18px 40px}
+aside h2{font-size:28px;line-height:1.05;letter-spacing:-.02em;margin:0 0 4px;overflow-wrap:anywhere}
+aside h3{font-size:15px;margin:22px 0 6px;font-weight:600}
+.meta{font-size:13px;color:var(--mute);font-family:var(--mono);overflow-wrap:anywhere}
+.purpose{font-size:16px;margin:12px 0 0}
+.facts{margin:0;padding-left:18px}
+.facts li{margin:3px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{text-align:left;font-weight:600;color:var(--mute);border-bottom:1px solid var(--rule);padding:4px 6px 4px 0}
+td{border-bottom:1px solid var(--rule);padding:4px 6px 4px 0;vertical-align:top;font-family:var(--mono);overflow-wrap:anywhere}
+td.d{width:3.6em;white-space:nowrap;color:var(--mute);font-family:inherit}
+tr.hl td{background:color-mix(in srgb,var(--hot) 14%,transparent)}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{font:12px var(--mono);border:1px solid var(--rule);background:var(--card);border-radius:4px;padding:1px 6px}
+a.chip{color:var(--ink);text-decoration:none}
+a.chip:hover{border-color:var(--hot)}
+.src{background:var(--card);border:1px solid var(--rule);border-radius:6px;overflow:auto;max-height:520px;font:12.5px/1.5 var(--mono);margin:6px 0 0}
+.src div{white-space:pre;padding:0 8px 0 0}
+.src div b{display:inline-block;width:3.4em;text-align:right;padding-right:10px;color:var(--mute);font-weight:400;user-select:none}
+.src div.hl{background:color-mix(in srgb,var(--hot) 16%,transparent)}
+details summary{cursor:pointer;font-weight:600;margin:18px 0 4px;font-size:15px}
+pre.doc{white-space:pre-wrap;font:12.5px/1.5 var(--mono);background:var(--card);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;margin:6px 0 0}
+.sel{border:1.5px solid var(--proc);background:var(--procbg);border-radius:8px;padding:10px 12px;margin:14px 0 0}
+.sel h4{margin:0 0 4px;font:600 14px var(--mono);color:var(--proc)}
+.hint{font-size:13px;color:var(--mute);margin:10px 0 0}
+svg text{font-family:Geist,system-ui,sans-serif}
+svg .m{font-family:var(--mono)}
+.e{fill:none;stroke:var(--ink);stroke-opacity:.55}
+.e.bus{stroke-width:2.6}
+.e.rel{stroke-dasharray:5 4}
+.e.sig{stroke:var(--proc);stroke-dasharray:6 3}
+.e.hot{stroke:var(--hot);stroke-opacity:1}
+.e.dim{stroke-opacity:.12}
+.n{cursor:pointer}
+.n.dim{opacity:.35}
+.n.hot>.box{stroke:var(--hot)}
+.hit{fill:none;stroke:transparent;stroke-width:12}
+@media (max-width:980px){
+ body{overflow:auto}
+ .app{grid-template-columns:220px minmax(0,1fr);grid-template-rows:auto minmax(420px,68vh) auto;height:auto;min-height:100%}
+ aside{grid-column:1/-1;border-left:0;border-top:1px solid var(--rule)}
+}
+@media (max-width:640px){
+ .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(380px,62vh) auto}
+ nav{border-right:0;border-bottom:1px solid var(--rule);max-height:40vh}
+ nav.fold ul,nav.fold h2{display:none}
+ header h1{font-size:18px}
+ .tools{margin-left:0}
+ .legend{display:none}
+}
+@media (prefers-reduced-motion:no-preference){.e,.n{transition:stroke-opacity .15s,opacity .15s}}
+</style>
+</head>
+<body>
+<div class="app">
+ <header>
+  <h1 id="title">Block map</h1>
+  <div class="crumbs" id="crumbs"></div>
+  <div class="tools">
+   <select id="proj" aria-label="Project"></select>
+   <button class="btn" id="tClk" aria-pressed="true" title="Hide clock and reset wires (pins stay marked)">Hide clk/rst</button>
+   <button class="btn" id="tProc" aria-pressed="true" title="Show always/assign/function blocks inside the module">Processes</button>
+   <button class="btn" id="tLab" aria-pressed="false" title="Write the net name on every wire">Net names</button>
+  </div>
+ </header>
+ <nav id="nav" class="fold">
+  <input id="q" type="search" placeholder="Find a module, class, port…" aria-label="Search blocks" autocomplete="off">
+  <div id="tree"></div>
+ </nav>
+ <div class="fig" id="fig">
+  <svg id="svg" role="img" aria-label="Block diagram of the selected block"></svg>
+  <div class="legend"><span><i></i>sub-block (click to open)</span><span><i class="p"></i>process / method</span><span><i class="h"></i>shared net or bus</span><span><i class="w"></i>multi-bit wire</span></div>
+  <div class="zoom"><button class="btn" id="zOut" aria-label="Zoom out">−</button><button class="btn" id="zFit" aria-label="Fit to view">⤢</button><button class="btn" id="zIn" aria-label="Zoom in">+</button></div>
+  <div class="tip" id="tip"></div>
+ </div>
+ <aside id="sheet"></aside>
+</div>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+{
+const DATA = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CLKRST = /^(n?clk|clock|i_clk|clk_i|sys_clk|n?rst|n?reset|rst_?n|reset_?n|areset|arst|i_rst)$/i;
+const CW = 7.1, ROW = 17, HEAD = 34;
+let P = 0, U = null, sel = null;
+const opt = {clk: true, proc: true, lab: false};
+try { Object.assign(opt, JSON.parse(localStorage.getItem('blockmap.opt') || '{}')); } catch (e) {}
+const view = {k: 1, x: 0, y: 0};
+let L = null;
+
+const proj = () => DATA.projects[P];
+const unit = id => proj().units.find(u => u.id === id);
+const kindTag = u => ({module:'mod',testbench:'tb',interface:'if',constants:'const',class:'class',struct:'struct',pymodule:'py',project:'map'})[u.kind] || u.kind;
+
+/* ---------- navigation tree ---------- */
+function treeHTML(q) {
+  const units = proj().units;
+  const link = (u, label) => `<a href="#${hashOf(u.id)}" data-id="${esc(u.id)}" class="${U && U.id === u.id ? 'on' : ''}"><span class="k">${esc(kindTag(u))}</span><span class="n">${esc(label || u.name)}</span></a>`;
+  if (q) {
+    const ql = q.toLowerCase();
+    const hits = units.filter(u => u.name.toLowerCase().includes(ql) || u.file.toLowerCase().includes(ql) ||
+      u.ports.some(p => p.name.toLowerCase().includes(ql)));
+    return `<h2>${hits.length} match${hits.length === 1 ? '' : 'es'}</h2><ul>${hits.map(u => `<li>${link(u)}</li>`).join('')}</ul>`;
+  }
+  let h = `<h2>Start here</h2><ul><li>${link(units[0], 'Project overview')}</li></ul>`;
+  const mods = units.filter(u => ['module','testbench','interface'].includes(u.kind));
+  if (mods.length) {
+    // a root is a design module that no other design module instantiates (testbenches don't count)
+    const tops = mods.filter(u => u.kind === 'testbench' || !(u.usedBy || []).some(id => (unit(id) || {}).kind !== 'testbench'));
+    const sub = (u, depth, seen) => {
+      const kids = [...new Map(u.children.filter(c => c.kind === 'inst' && c.ref).map(c => [c.ref, c])).values()];
+      if (!kids.length || depth > 7) return '';
+      return '<ul>' + kids.map(c => { const r = unit(c.ref); if (!r || seen.has(r.id)) return '';
+        return `<li>${link(r)}${sub(r, depth + 1, new Set([...seen, r.id]))}</li>`; }).join('') + '</ul>';
+    };
+    const roots = tops.filter(u => u.kind !== 'testbench'), tbs = tops.filter(u => u.kind === 'testbench');
+    h += `<h2>Design hierarchy</h2><ul>${roots.map(u => `<li>${link(u)}${sub(u, 0, new Set([u.id]))}</li>`).join('')}</ul>`;
+    if (tbs.length) h += `<h2>Testbenches</h2><ul>${tbs.map(u => `<li>${link(u)}</li>`).join('')}</ul>`;
+  }
+  const files = {};
+  units.slice(1).forEach(u => (files[u.file] ||= []).push(u));
+  h += `<h2>By file</h2><ul>` + Object.entries(files).map(([f, us]) => {
+    const head = us.find(u => u.kind === 'pymodule');
+    const rest = us.filter(u => u !== head);
+    return `<li>${head ? link(head, f) : `<a class="f" tabindex="-1"><span class="k">file</span><span class="n">${esc(f)}</span></a>`}` +
+      (rest.length ? `<ul>${rest.map(u => `<li>${link(u)}</li>`).join('')}</ul>` : '') + '</li>';
+  }).join('') + '</ul>';
+  return h;
+}
+const hashOf = id => `p${P}-${id}`;
+
+/* ---------- layout ---------- */
+function measure(n) {
+  const ins = n.pins.filter(p => p.dir === 'in'), outs = n.pins.filter(p => p.dir !== 'in');
+  if (n.kind === 'hub') { n.w = Math.max(60, n.name.length * CW + 26); n.h = 24; return; }
+  const map = U.kind === 'project';
+  const title = n.kind === 'inst' && !map ? (n.type && n.type !== 'class' ? n.type : n.name) : n.name;
+  const sub = n.kind === 'inst' ? (map ? n.type : n.name) : (n.tags || []).join(' · ');
+  const li = Math.max(0, ...ins.map(p => p.name.length)), lo = Math.max(0, ...outs.map(p => p.name.length));
+  n.w = Math.ceil(Math.max(130, title.length * 8 + 30, sub.length * 6.6 + 24, (li + lo) * CW + 44));
+  n.ins = ins; n.outs = outs;
+  n.h = HEAD + (sub ? 12 : 0) + Math.max(ins.length, outs.length, n.pins.length ? 1 : 0) * ROW + (n.pins.length ? 8 : 4);
+  n.title = title; n.sub = sub;
+}
+
+function build(u) {
+  const ports = u.ports;
+  const keep = n => opt.proc || n.kind !== 'proc';
+  let nodes = u.children.filter(keep).map(n => ({...n, pins: n.pins.map(p => ({...p}))}));
+  const ids = new Set(nodes.map(n => n.id));
+  const isClk = e => opt.clk && CLKRST.test(e.net || '');
+  let edges = u.edges.filter(e => (e.a[0] === '@' || ids.has(e.a[0])) && (e.b[0] === '@' || ids.has(e.b[0])) && !isClk(e));
+  // drop hubs that lost all wires, and process nodes with nothing left
+  const deg = {}; edges.forEach(e => { deg[e.a[0]] = (deg[e.a[0]] || 0) + 1; deg[e.b[0]] = (deg[e.b[0]] || 0) + 1; });
+  nodes = nodes.filter(n => n.kind !== 'hub' || deg[n.id]);
+  if (opt.clk) nodes.forEach(n => { n.pins.forEach(p => { if (CLKRST.test(p.expr || p.name)) p.clk = true; }); });
+  nodes.forEach(measure);
+  const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  // ranks: longest path over a DFS-ordered DAG
+  const out = {}; edges.forEach(e => { if (e.a[0] !== '@' && e.b[0] !== '@' && e.a[0] !== e.b[0]) (out[e.a[0]] ||= new Set()).add(e.b[0]); });
+  const state = {}, order = [], back = new Set();
+  const dfs = id => { state[id] = 1; for (const t of out[id] || []) { if (state[t] === 1) back.add(id + '>' + t); else if (!state[t]) dfs(t); } state[id] = 2; order.push(id); };
+  const indeg = {}; Object.values(out).forEach(s => s.forEach(t => indeg[t] = (indeg[t] || 0) + 1));
+  nodes.filter(n => !indeg[n.id]).forEach(n => !state[n.id] && dfs(n.id));
+  nodes.forEach(n => !state[n.id] && dfs(n.id));
+  const rank = {}; nodes.forEach(n => rank[n.id] = 0);
+  order.reverse().forEach(id => (out[id] || []).forEach(t => { if (!back.has(id + '>' + t)) rank[t] = Math.max(rank[t], rank[id] + 1); }));
+  // nodes that only feed frame outputs: pull right
+  const maxR = Math.max(0, ...Object.values(rank));
+  nodes.forEach(n => { if (!out[n.id] && edges.some(e => e.a[0] === n.id && e.b[0] === '@') && !edges.some(e => e.a[0] === '@' && e.b[0] === n.id)) rank[n.id] = Math.max(rank[n.id], maxR); });
+  const cols = []; nodes.forEach(n => (cols[rank[n.id]] ||= []).push(n));
+  for (let i = 0; i < cols.length; i++) cols[i] ||= [];
+  // frame pins
+  const fin = ports.filter(p => p.dir !== 'out'), fout = ports.filter(p => p.dir === 'out');
+  const li = Math.max(0, ...fin.map(p => (p.name + ' ' + (p.width || '')).length)), lo = Math.max(0, ...fout.map(p => (p.name + ' ' + (p.width || '')).length));
+  const leftPad = Math.max(40, li * CW + 30), gap = 26;
+  // vertical order by barycentre, a few sweeps
+  const ypos = {};
+  fin.forEach((p, i) => ypos['@' + p.name] = i);
+  const nb = (n, dir) => edges.filter(e => dir ? e.b[0] === n.id : e.a[0] === n.id).map(e => dir ? (e.a[0] === '@' ? ypos['@' + e.a[1]] : ypos[e.a[0]]) : (e.b[0] === '@' ? undefined : ypos[e.b[0]])).filter(v => v !== undefined);
+  for (let sweep = 0; sweep < 4; sweep++) {
+    cols.forEach(c => { c.forEach((n, i) => { const v = nb(n, true).concat(sweep % 2 ? nb(n, false) : []); n._b = v.length ? v.reduce((a, b) => a + b, 0) / v.length : (ypos[n.id] ?? i); });
+      c.sort((a, b) => a._b - b._b); c.forEach((n, i) => ypos[n.id] = i * (fin.length / Math.max(1, c.length)) + 0.01 * i); });
+  }
+  // place
+  const colGap = n => 70 + Math.min(80, n * 4);
+  let x = leftPad + 40, maxH = 0;
+  const colX = [];
+  cols.forEach((c, i) => {
+    colX[i] = x;
+    const w = Math.max(0, ...c.map(n => n.w));
+    const h = c.reduce((a, n) => a + n.h, 0) + gap * Math.max(0, c.length - 1);
+    maxH = Math.max(maxH, h);
+    const crossing = edges.filter(e => rank[e.a[0]] === i || (e.a[0] === '@' && i === 0)).length;
+    x += w + colGap(crossing);
+  });
+  const frameH = Math.max(maxH + 60, (Math.max(fin.length, fout.length)) * 24 + 60, nodes.length ? 0 : 160);
+  cols.forEach((c, i) => {
+    const w = Math.max(0, ...c.map(n => n.w));
+    const h = c.reduce((a, n) => a + n.h, 0) + gap * Math.max(0, c.length - 1);
+    let y = 40 + (frameH - 60 - h) / 2;
+    c.forEach(n => { n.x = colX[i] + (w - n.w) / 2; n.y = y; y += n.h + gap; });
+  });
+  let frameW = nodes.length ? x - 30 : Math.max(320, ...(u.facts || []).map(f => Math.min(70, f.length) * 6.8 + 60));
+  if (!nodes.length) frameW = Math.max(frameW, (li + lo) * CW + 120);
+  // leaf blocks: write the facts inside
+  let inside = [];
+  if (!nodes.length) {
+    const lines = [];
+    (u.facts || []).forEach(f => { let s = f; while (s.length > 62) { let k = s.lastIndexOf(' ', 62); if (k < 20) k = 62; lines.push(s.slice(0, k)); s = '  ' + s.slice(k).trim(); } lines.push(s); });
+    if (u.kind === 'constants') (u.params || []).slice(0, 40).forEach(p => lines.push(`${p.name}${p.value ? ' = ' + p.value : ''}`));
+    inside = lines;
+    const need = 90 + lines.length * 19;
+    return finish({u, nodes, edges, fin, fout, leftPad, frameW: Math.max(frameW, leftPad + 40 + 62 * 6.9), frameH: Math.max(frameH, need), inside, lo});
+  }
+  return finish({u, nodes, edges, fin, fout, leftPad, frameW, frameH, inside, lo});
+}
+
+function finish(l) {
+  const {fin, fout, frameH, frameW} = l;
+  const step = n => Math.min(30, (frameH - 60) / Math.max(1, n));
+  l.pinY = {};
+  fin.forEach((p, i) => l.pinY['L' + p.name] = 40 + step(fin.length) * (i + .5) + (frameH - 60 - step(fin.length) * fin.length) / 2);
+  fout.forEach((p, i) => l.pinY['R' + p.name] = 40 + step(fout.length) * (i + .5) + (frameH - 60 - step(fout.length) * fout.length) / 2);
+  l.W = frameW; l.H = frameH;
+  l.byId = Object.fromEntries(l.nodes.map(n => [n.id, n]));
+  return l;
+}
+
+function pinPt(l, end, isSrc) {
+  const [nid, pin] = end;
+  if (nid === '@') {
+    const p = l.u.ports.find(p => p.name === pin);
+    if (p && p.dir === 'out') return [l.W, l.pinY['R' + pin], 'R'];
+    return [0, l.pinY['L' + pin] ?? 40, 'L'];
+  }
+  const n = l.byId[nid]; if (!n) return null;
+  if (n.kind === 'hub' || !n.pins.length) return isSrc ? [n.x + n.w, n.y + n.h / 2, 'R'] : [n.x, n.y + n.h / 2, 'L'];
+  const base = n.y + HEAD + (n.sub ? 12 : 0) + ROW / 2 + 2;
+  let i = n.ins.findIndex(p => p.name === pin);
+  if (i >= 0 && !isSrc) return [n.x, base + i * ROW, 'L'];
+  i = n.outs.findIndex(p => p.name === pin);
+  if (i >= 0) return [n.x + n.w, base + i * ROW, 'R'];
+  i = n.ins.findIndex(p => p.name === pin);
+  if (i >= 0) return [n.x, base + i * ROW, 'L'];
+  return isSrc ? [n.x + n.w, n.y + n.h / 2, 'R'] : [n.x, n.y + n.h / 2, 'L'];
+}
+
+function path(a, b) {
+  const [x1, y1, s1] = a, [x2, y2, s2] = b;
+  const d1 = s1 === 'L' ? -1 : 1, d2 = s2 === 'L' ? -1 : 1;
+  const dx = Math.abs(x2 - x1), c = Math.max(36, Math.min(160, dx / 2)) + (x2 < x1 + 20 ? 60 : 0);
+  return `M${x1},${y1} C${x1 + d1 * c},${y1} ${x2 + d2 * c},${y2} ${x2},${y2}`;
+}
+
+/* ---------- draw ---------- */
+function draw() {
+  const l = L = build(U);
+  const svg = $('svg');
+  const t = [];
+  t.push(`<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L8,4L0,8z" fill="context-stroke"/></marker></defs>`);
+  t.push(`<g id="cam">`);
+  const isMap = U.kind === 'project';
+  // frame
+  if (!isMap) {
+    t.push(`<rect x="0" y="0" width="${l.W}" height="${l.H}" rx="4" fill="var(--sheet)" stroke="var(--ink)" stroke-width="2"/>`);
+    t.push(`<text x="14" y="24" font-size="15" font-weight="600" fill="var(--ink)">${esc(U.name)}</text>`);
+    t.push(`<text x="${14 + U.name.length * 8.6 + 10}" y="24" font-size="12" fill="var(--mute)" class="m">${esc(U.file)}${U.line ? ':' + U.line : ''}</text>`);
+  }
+  l.fin.forEach(p => {
+    const y = l.pinY['L' + p.name], clk = opt.clk && CLKRST.test(p.name);
+    const io = p.dir === 'inout';
+    t.push(`<g class="fp" data-pin="${esc(p.name)}"><path d="M-12,${y - 5}L-2,${y}L-12,${y + 5}${io ? `L-22,${y}z` : 'z'}" fill="${clk ? 'var(--mute)' : 'var(--ink)'}"/>` +
+      `<text x="-28" y="${y + 4}" text-anchor="end" font-size="13" class="m" fill="var(--ink)">${esc(p.name)}${p.width ? `<tspan fill="var(--mute)" font-size="11"> ${esc(p.width)}</tspan>` : ''}</text></g>`);
+  });
+  l.fout.forEach(p => {
+    const y = l.pinY['R' + p.name];
+    t.push(`<g class="fp" data-pin="${esc(p.name)}"><path d="M${l.W + 2},${y - 5}L${l.W + 12},${y}L${l.W + 2},${y + 5}z" fill="var(--ink)"/>` +
+      `<text x="${l.W + 18}" y="${y + 4}" font-size="13" class="m" fill="var(--ink)">${esc(p.name)}${p.width ? `<tspan fill="var(--mute)" font-size="11"> ${esc(p.width)}</tspan>` : ''}</text></g>`);
+  });
+  if (l.inside.length) {
+    l.inside.forEach((s, i) => t.push(`<text x="${l.leftPad > 40 ? 40 : 30}" y="${64 + i * 19}" font-size="13" class="${U.kind === 'constants' && i >= (U.facts || []).length ? 'm' : ''}" fill="var(--ink)">${esc(s)}</text>`));
+  }
+  // edges
+  l.edges.forEach((e, i) => {
+    const a = pinPt(l, e.a, true), b = pinPt(l, e.b, false);
+    if (!a || !b) return;
+    const d = path(a, b);
+    const cls = ['e', e.bus ? 'bus' : '', e.rel ? 'rel' : '', e.sig ? 'sig' : ''].join(' ');
+    t.push(`<g class="eg" data-i="${i}"><path class="${cls}" d="${d}" ${isMap || e.sig ? 'marker-end="url(#ar)"' : ''}/><path class="hit" d="${d}"/></g>`);
+    if ((opt.lab || isMap) && e.net) {
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      t.push(`<text x="${mx}" y="${my - 5}" text-anchor="middle" font-size="11.5" class="m" fill="var(--mute)" style="paint-order:stroke;stroke:var(--bg);stroke-width:4px">${esc(e.net)}</text>`);
+    }
+  });
+  // nodes
+  l.nodes.forEach(n => {
+    const g = [];
+    if (n.kind === 'hub') {
+      g.push(`<rect class="box" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="12" fill="var(--hub)" stroke="var(--ink)" stroke-width="${n.width ? 2.4 : 1.2}"/>`);
+      g.push(`<text x="${n.x + n.w / 2}" y="${n.y + 16}" text-anchor="middle" font-size="12.5" class="m" fill="var(--ink)">${esc(n.name)}</text>`);
+    } else {
+      const proc = n.kind === 'proc', missing = n.kind === 'inst' && !n.ref && !n.prim;
+      g.push(`<rect class="box" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${proc ? 9 : 3}" fill="${proc ? 'var(--procbg)' : 'var(--card)'}" stroke="${proc ? 'var(--proc)' : 'var(--ink)'}" stroke-width="1.4" ${missing ? 'stroke-dasharray="4 3"' : ''}/>`);
+      if (!proc) g.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${HEAD - 6}" rx="3" fill="var(--ink)" opacity=".06"/>`);
+      const col = proc ? 'var(--proc)' : 'var(--ink)';
+      g.push(`<text x="${n.x + 10}" y="${n.y + 19}" font-size="${proc ? 12.5 : 14}" font-weight="600" fill="${col}" class="${proc ? 'm' : ''}">${esc(n.title)}${n.gen ? `<tspan font-weight="400" fill="var(--mute)" font-size="11"> ${n.gen === 'for' ? 'gen for' : 'gen'}</tspan>` : ''}${n.array ? `<tspan font-weight="400" fill="var(--mute)" font-size="11"> ${esc(n.array)}</tspan>` : ''}</text>`);
+      if (n.ref || (isMap && n.kind === 'inst')) g.push(`<text x="${n.x + n.w - 10}" y="${n.y + 19}" text-anchor="end" font-size="14" fill="var(--mute)">›</text>`);
+      if (n.sub) g.push(`<text x="${n.x + 10}" y="${n.y + 33}" font-size="11.5" class="m" fill="var(--mute)">${esc(n.sub)}</text>`);
+      const base = n.y + HEAD + (n.sub ? 12 : 0) + ROW / 2 + 2;
+      n.ins.forEach((p, i) => { const y = base + i * ROW;
+        g.push(`<line x1="${n.x - 5}" y1="${y}" x2="${n.x}" y2="${y}" stroke="${col}" stroke-width="1.4"/>`);
+        if (p.clk) g.push(`<path d="M${n.x},${y - 4}L${n.x + 6},${y}L${n.x},${y + 4}" fill="none" stroke="${col}"/>`);
+        g.push(`<text x="${n.x + (p.clk ? 10 : 7)}" y="${y + 4}" font-size="11.5" class="m" fill="${p.guess ? 'var(--mute)' : 'var(--ink)'}">${esc(p.name)}</text>`); });
+      n.outs.forEach((p, i) => { const y = base + i * ROW;
+        g.push(`<line x1="${n.x + n.w}" y1="${y}" x2="${n.x + n.w + 5}" y2="${y}" stroke="${col}" stroke-width="1.4"/>`);
+        g.push(`<text x="${n.x + n.w - 7}" y="${y + 4}" text-anchor="end" font-size="11.5" class="m" fill="var(--ink)">${p.dir === 'inout' ? '↔ ' : ''}${esc(p.name)}</text>`); });
+    }
+    t.push(`<g class="n" data-id="${esc(n.id)}">${g.join('')}</g>`);
+  });
+  t.push('</g>');
+  svg.innerHTML = t.join('');
+  fit();
+  bindSvg();
+}
+
+function bounds() {
+  const l = L; let x0 = -Math.max(40, l.leftPad || 40) - 10, x1 = l.W + 30 + (l.lo || 0) * CW + 30, y0 = -10, y1 = l.H + 10;
+  if (U.kind === 'project') { x0 = Math.min(...l.nodes.map(n => n.x)) - 30; x1 = Math.max(...l.nodes.map(n => n.x + n.w)) + 30; y0 = Math.min(...l.nodes.map(n => n.y)) - 30; y1 = Math.max(...l.nodes.map(n => n.y + n.h)) + 30; }
+  return {x0, x1, y0, y1};
+}
+function fit() {
+  const fig = $('fig'), W = fig.clientWidth, H = fig.clientHeight, b = bounds();
+  if (!W || !H) return;
+  // fit the whole sheet, but never below a readable scale: then start at the left edge and let the user pan
+  view.k = Math.min(1.4, Math.min(W / (b.x1 - b.x0), (H - 40) / (b.y1 - b.y0)));
+  const floor = W < 600 ? .55 : .72;
+  if (view.k < floor) view.k = floor;
+  const cw = (b.x1 - b.x0) * view.k, ch = (b.y1 - b.y0) * view.k;
+  view.x = (cw <= W ? (W - cw) / 2 : 12) - b.x0 * view.k;
+  view.y = (ch <= H - 40 ? (H - 40 - ch) / 2 : 12) - b.y0 * view.k;
+  cam();
+}
+const cam = () => { const g = $('cam'); if (g) g.setAttribute('transform', `translate(${view.x},${view.y}) scale(${view.k})`); };
+function zoomAt(f, cx, cy) {
+  const k = Math.max(.15, Math.min(4, view.k * f)); f = k / view.k;
+  view.x = cx - (cx - view.x) * f; view.y = cy - (cy - view.y) * f; view.k = k; cam();
+}
+
+/* ---------- interaction ---------- */
+function highlight(ids, edgeIdx) {
+  const svg = $('svg');
+  const on = ids || edgeIdx;
+  svg.querySelectorAll('.eg').forEach(g => {
+    const e = L.edges[+g.dataset.i], hit = edgeIdx ? edgeIdx.has(+g.dataset.i) : ids && (ids.has(e.a[0]) || ids.has(e.b[0]));
+    g.firstChild.classList.toggle('hot', !!(on && hit)); g.firstChild.classList.toggle('dim', !!(on && !hit));
+  });
+  const live = new Set(ids || []);
+  if (edgeIdx) edgeIdx.forEach(i => { live.add(L.edges[i].a[0]); live.add(L.edges[i].b[0]); });
+  svg.querySelectorAll('.n').forEach(g => { g.classList.toggle('dim', !!(on && !live.has(g.dataset.id))); g.classList.toggle('hot', !!(ids && ids.has(g.dataset.id))); });
+}
+function showTip(ev, text) { const t = $('tip'), r = $('fig').getBoundingClientRect(); t.textContent = text; t.style.display = 'block';
+  t.style.left = Math.min(ev.clientX - r.left + 14, r.width - t.offsetWidth - 6) + 'px'; t.style.top = (ev.clientY - r.top + 14) + 'px'; }
+const hideTip = () => $('tip').style.display = 'none';
+
+function bindSvg() {
+  const svg = $('svg');
+  svg.querySelectorAll('.n').forEach(g => {
+    const n = L.byId[g.dataset.id];
+    g.addEventListener('pointerenter', () => highlight(new Set([n.id])));
+    g.addEventListener('pointerleave', () => { highlight(null); hideTip(); });
+    g.addEventListener('pointermove', ev => {
+      const lines = n.kind === 'hub' ? `net ${n.name}${n.width ? ' ' + n.width : ''}` : n.kind === 'inst' ? `${n.type || ''} ${n.name}${n.ref ? ' · click to open' : ''}` : `${n.name} · click for code`;
+      showTip(ev, lines);
+    });
+    g.addEventListener('click', ev => { ev.stopPropagation();
+      if (n.kind === 'inst' && n.ref) go(n.ref); else { sel = n.id; sheet(); } });
+  });
+  svg.querySelectorAll('.eg').forEach(g => {
+    const e = L.edges[+g.dataset.i];
+    const same = new Set(L.edges.map((x, i) => x.net === e.net ? i : -1).filter(i => i >= 0));
+    g.addEventListener('pointerenter', () => highlight(null, same));
+    g.addEventListener('pointermove', ev => {
+      const w = (U.ports.find(p => p.name === e.net) || (U.signals || []).find(s => s.name === e.net) || {}).width;
+      showTip(ev, `${e.net || 'link'}${w ? ' ' + w : ''}`);
+    });
+    g.addEventListener('pointerleave', () => { highlight(null); hideTip(); });
+  });
+  svg.querySelectorAll('.fp').forEach(g => {
+    const pin = g.dataset.pin;
+    const same = new Set(L.edges.map((x, i) => x.net === pin || (x.a[0] === '@' && x.a[1] === pin) || (x.b[0] === '@' && x.b[1] === pin) ? i : -1).filter(i => i >= 0));
+    g.addEventListener('pointerenter', () => { highlight(null, same); markPort(pin); });
+    g.addEventListener('pointerleave', () => { highlight(null); markPort(null); });
+  });
+}
+function markPort(name) { document.querySelectorAll('#sheet tr[data-p]').forEach(r => r.classList.toggle('hl', r.dataset.p === name)); }
+
+{
+  const fig = $('fig'); let drag = null;
+  fig.addEventListener('wheel', ev => { ev.preventDefault(); const r = fig.getBoundingClientRect(); zoomAt(Math.exp(-ev.deltaY * .0015), ev.clientX - r.left, ev.clientY - r.top); }, {passive: false});
+  fig.addEventListener('pointerdown', ev => { if (ev.target.closest('.n,.btn')) return; drag = {x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y}; fig.classList.add('drag'); fig.setPointerCapture(ev.pointerId); });
+  fig.addEventListener('pointermove', ev => { if (!drag) return; view.x = drag.vx + ev.clientX - drag.x; view.y = drag.vy + ev.clientY - drag.y; cam(); });
+  const end = () => { drag = null; fig.classList.remove('drag'); };
+  fig.addEventListener('pointerup', end); fig.addEventListener('pointercancel', end);
+  fig.addEventListener('dblclick', ev => { if (!ev.target.closest('.n')) fit(); });
+  $('zIn').onclick = () => zoomAt(1.25, fig.clientWidth / 2, fig.clientHeight / 2);
+  $('zOut').onclick = () => zoomAt(.8, fig.clientWidth / 2, fig.clientHeight / 2);
+  $('zFit').onclick = fit;
+  const ro = new ResizeObserver(() => L && fit()); ro.observe(fig);
+}
+
+/* ---------- datasheet ---------- */
+function srcLines(file, a, b, hl) {
+  const text = proj().files[file]; if (!text) return '';
+  const lines = text.split('\n'); a = Math.max(1, a || 1); b = Math.min(lines.length, b || lines.length);
+  const hs = hl ? new Set(hl) : null;
+  let h = '';
+  for (let i = a; i <= b; i++) h += `<div class="${hs && hs.has(i) ? 'hl' : ''}"><b>${i}</b>${esc(lines[i - 1])}</div>`;
+  return `<div class="src">${h}</div>`;
+}
+function sheet() {
+  const u = U, h = [];
+  const kindName = {module:'Module',testbench:'Testbench',interface:'Interface',constants:'Constants',class:'Class',struct:'Struct',pymodule:'Python module',project:'Project overview'}[u.kind] || u.kind;
+  h.push(`<h2>${esc(u.name)}</h2><div class="meta">${esc(kindName)}${u.file ? ' · ' + esc(u.file) + (u.line ? ` lines ${u.line}–${u.end}` : '') : ''}${u.bases && u.bases.length ? ' · inherits ' + esc(u.bases.join(', ')) : ''}</div>`);
+  if (u.purpose) h.push(`<p class="purpose">${esc(u.purpose)}</p>`);
+  const s = sel && L && L.byId[sel];
+  if (s) {
+    const ins = s.pins.filter(p => p.dir === 'in').map(p => p.name), outs = s.pins.filter(p => p.dir !== 'in').map(p => p.name);
+    const lns = s.kind === 'proc' && U.children.find(c => c.id === s.id);
+    h.push(`<div class="sel"><h4>${esc(s.name)}</h4>` +
+      (ins.length ? `<div>Reads <span class="chips">${ins.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</span></div>` : '') +
+      (outs.length ? `<div style="margin-top:4px">Drives <span class="chips">${outs.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</span></div>` : '') +
+      (s.line && u.file ? srcLines(u.file, s.line, Math.min(s.end || s.line, s.line + 80)) : '') +
+      `<p class="hint"><a href="#${hashOf(u.id)}" id="unsel">Clear selection</a></p></div>`);
+  }
+  if (u.facts && u.facts.length) h.push(`<h3>What it does</h3><ul class="facts">${u.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>`);
+  if (u.kind === 'project') h.push(`<p class="hint">Drag to pan, scroll or use the buttons to zoom, double-click empty space to fit. Hover a wire to trace its net; hover a block to see everything it touches.</p>`);
+  if (u.ports.length) {
+    const dirs = {in:'→ in',out:'out →',inout:'↔'};
+    const py = u.lang !== 'hdl';
+    h.push(`<h3>${py ? 'Interface' : 'Ports'}</h3><table><thead><tr><th>Dir</th><th>Name</th><th>${py ? 'Kind' : 'Width'}</th></tr></thead><tbody>` +
+      u.ports.map(p => `<tr data-p="${esc(p.name)}"><td class="d">${dirs[p.dir] || ''}</td><td>${esc(p.name)}${p.note && p.note !== p.name ? `<div style="color:var(--mute)">${esc(p.note)}</div>` : ''}</td><td>${esc(py ? p.type : (p.width || '1 bit'))}${!py && p.type ? ` <span style="color:var(--mute)">${esc(p.type)}</span>` : ''}</td></tr>`).join('') + '</tbody></table>');
+  }
+  if (u.params && u.params.length) {
+    h.push(`<h3>${u.kind === 'constants' ? 'Values' : 'Parameters'}</h3><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody>` +
+      u.params.map(p => `<tr><td>${esc(p.name)}${p.local ? ' <span style="color:var(--mute)">local</span>' : ''}</td><td>${esc(p.value)}</td></tr>`).join('') + '</tbody></table>');
+  }
+  const insts = u.children.filter(c => c.kind === 'inst');
+  if (insts.length) h.push(`<h3>${u.kind === 'project' ? 'Blocks' : 'Contains'}</h3><div class="chips">${insts.map(c => c.ref ? `<a class="chip" href="#${hashOf(c.ref)}">${esc(c.type && !['class','file','module','testbench'].includes(c.type) && c.type !== c.name ? c.type + ' ' : '')}${esc(c.name)}</a>` : `<span class="chip">${esc(c.type)} ${esc(c.name)}</span>`).join('')}</div>`);
+  if (u.usedBy && u.usedBy.length) h.push(`<h3>Used by</h3><div class="chips">${u.usedBy.map(id => { const r = unit(id); return r ? `<a class="chip" href="#${hashOf(id)}">${esc(r.name)}</a>` : ''; }).join('')}</div>`);
+  if (u.signals && u.signals.length) h.push(`<h3>${u.lang === 'hdl' ? 'Internal signals' : 'State'}</h3><div class="chips">${u.signals.map(x => `<span class="chip">${esc(x.name)}${x.width ? ' ' + esc(x.width) : ''}${x.mem ? ' × ' + esc(x.mem) : ''}</span>`).join('')}</div>`);
+  if (u.enums && u.enums.length) u.enums.forEach(e => h.push(`<h3>States: ${esc(e.type)}</h3><div class="chips">${e.states.map(x => `<span class="chip">${esc(x)}</span>`).join('→')}</div>`));
+  if (u.doc) h.push(`<details><summary>Header comment</summary><pre class="doc">${esc(u.doc)}</pre></details>`);
+  if (u.file && u.line) h.push(`<details><summary>Source</summary>${srcLines(u.file, u.line, u.end)}</details>`);
+  $('sheet').innerHTML = h.join('');
+  const un = $('unsel'); if (un) un.onclick = ev => { ev.preventDefault(); sel = null; sheet(); };
+}
+
+/* ---------- routing ---------- */
+function crumbs() {
+  const trail = [U];
+  let cur = U, guard = 0;
+  while (cur.usedBy && cur.usedBy.length && guard++ < 8) { const p = unit(cur.usedBy.find(id => (unit(id) || {}).kind !== 'testbench') || cur.usedBy[0]); if (!p || trail.includes(p)) break; trail.unshift(p); cur = p; }
+  const ov = proj().units[0];
+  const items = (U === ov ? [ov] : [ov, ...trail]).map((u, i, a) => i === a.length - 1 ? `<span>${esc(u.name)}</span>` : `<a href="#${hashOf(u.id)}">${esc(u === ov ? 'Overview' : u.name)}</a>`);
+  $('crumbs').innerHTML = items.join(' / ');
+}
+function go(id) { location.hash = hashOf(id); }
+function route() {
+  const m = location.hash.match(/^#p(\d+)-(.+)$/);
+  if (m && DATA.projects[+m[1]]) { P = +m[1]; }
+  $('proj').value = P;
+  const id = m ? m[2] : null;
+  const nu = (id && unit(id)) || proj().units[0];
+  if (nu !== U) sel = null;
+  U = nu;
+  $('title').textContent = proj().name;
+  document.title = `${U.name} · ${proj().name}`;
+  crumbs();
+  $('tree').innerHTML = treeHTML($('q').value.trim());
+  draw(); sheet();
+  const on = document.querySelector('#tree a.on'); if (on) on.scrollIntoView({block: 'nearest'});
+}
+
+$('proj').innerHTML = DATA.projects.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
+$('proj').hidden = DATA.projects.length < 2;
+$('proj').onchange = () => { P = +$('proj').value; U = null; go(proj().units[0].id); };
+const toggles = {tClk: 'clk', tProc: 'proc', tLab: 'lab'};
+Object.entries(toggles).forEach(([b, k]) => { $(b).setAttribute('aria-pressed', opt[k]); $(b).onclick = () => { opt[k] = !opt[k]; $(b).setAttribute('aria-pressed', opt[k]); try { localStorage.setItem('blockmap.opt', JSON.stringify(opt)); } catch (e) {} draw(); }; });
+$('q').addEventListener('input', () => { $('tree').innerHTML = treeHTML($('q').value.trim()); $('nav').classList.remove('fold'); });
+$('q').addEventListener('focus', () => $('nav').classList.remove('fold'));
+$('tree').addEventListener('click', ev => { if (ev.target.closest('a[data-id]')) $('nav').classList.add('fold'); });
+window.addEventListener('hashchange', route);
+route();
+}
+</script>
+</body>
+</html>

@@ -24,3 +24,8 @@ verilog.clean:
 # Simulation
 verilog.sim:
 	gtkwave processor/build/sim/$(DATA).vcd
+
+# Block diagram of every module (open docs/blockmap.html in a browser)
+.PHONY: diagram
+diagram:
+	python3 tools/blockmap.py . -o docs/blockmap.html --name Processor
