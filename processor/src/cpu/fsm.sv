@@ -176,7 +176,9 @@ module Execution (
    *   WB_ALU_S2:    Write temp2 to offset 3 (ALU_Source2)
    *   WB_ALU_TRIG:  Write to offset 4 (ALU_Result); the ALU computes on the next negedge
    *   WB_ALU_WAIT:  Release the bus, read offset 4; the ALU drives its result
-   *   WB_ALU_READ:  Sample the result into InternalReg (register dest)
+   *   WB_ALU_READ:  Sample the result into InternalReg (register dest),
+   *                 or into bus_out and start a memory write (memory dest)
+   *   WB_MEM_WRITE: MainMemory latches bus_out on this edge; release the bus
    *   WB_PC_ADV:    Load the next PC and point the address at the next instruction
    */
    typedef enum logic [2:0] {
@@ -186,6 +188,7 @@ module Execution (
       WB_ALU_TRIG,
       WB_ALU_WAIT,
       WB_ALU_READ,
+      WB_MEM_WRITE,
       WB_PC_ADV
    } wb_state_t;
    wb_state_t wb_state;
@@ -336,8 +339,19 @@ module Execution (
                         nRead <= 1'b1;
                         if (dest[7]) begin   // Register destination
                            InternalReg[dest[1:0]] <= Dataout;
+                           wb_state <= WB_PC_ADV;
+                        end else begin       // Memory destination: drive the result straight back out
+                           // address = {4'h0, 12'b word_index}
+                           address <= {{(ADDR_W-LOCAL_W){1'b0}}, {(LOCAL_W-7){1'b0}}, dest[6:0]};
+                           bus_out <= Dataout;
+                           bus_drive <= 1'b1;
+                           nWrite <= 1'b0;
+                           wb_state <= WB_MEM_WRITE;
                         end
-                        // Memory destinations: Stage 2b
+                     end
+                     WB_MEM_WRITE: begin   // MainMemory latched the result on this edge: release the bus
+                        bus_drive <= 1'b0;
+                        nWrite <= 1'b1;
                         wb_state <= WB_PC_ADV;
                      end
                      WB_PC_ADV: begin   // Point at the next instruction
