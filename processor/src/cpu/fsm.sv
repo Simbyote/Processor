@@ -59,8 +59,14 @@ module Execution (
    // 4 × 256-bit general purpose registers
    logic [DATA_W-1:0] InternalReg [3:0];
 
-   // Bus is unimplemented yet. Holds 'z' here
-   assign Dataout = 'z;
+   /* Bus Drive (Stage 2)
+    * bus_out holds the word the FSM puts on the DataBus.
+    * bus_drive enables the tristate; it is only high during write cycles,
+    * so memory and the ALUs can drive the bus during read cycles.
+    */
+   logic [DATA_W-1:0] bus_out;
+   logic bus_drive;
+   assign Dataout = bus_drive ? bus_out : 'z;
 
    // Program Counter
    logic [ADDR_W-1:0] pc_curr, pc_next, pc_inc;
@@ -162,6 +168,36 @@ module Execution (
    } ex_state_t;
    ex_state_t ex_state;
 
+   /* Sub-states used only while state is in WRITEBACK (Stage 2)
+   *
+   * ALU dispatch (one bus write per cycle; the ALUs latch on the negedge):
+   *   WB_DISPATCH:  Branches skip to WB_PC_ADV. Otherwise write opcode to offset 0
+   *   WB_ALU_S1:    Write temp1 to offset 2 (ALU_Source1)
+   *   WB_ALU_S2:    Write temp2 to offset 3 (ALU_Source2)
+   *   WB_ALU_TRIG:  Write to offset 4 (ALU_Result); the ALU computes on the next negedge
+   *   WB_ALU_WAIT:  Release the bus, read offset 4; the ALU drives its result
+   *   WB_ALU_READ:  Sample the result into InternalReg (register dest)
+   *   WB_PC_ADV:    Load the next PC and point the address at the next instruction
+   */
+   typedef enum logic [2:0] {
+      WB_DISPATCH,
+      WB_ALU_S1,
+      WB_ALU_S2,
+      WB_ALU_TRIG,
+      WB_ALU_WAIT,
+      WB_ALU_READ,
+      WB_PC_ADV
+   } wb_state_t;
+   wb_state_t wb_state;
+
+   // ALU select: opcodes 1xh go to the Integer ALU, everything else to the Matrix ALU
+   logic [3:0] alu_id;
+   assign alu_id = (opcode[7:4] == 4'h1) ? IntAlu[3:0] : MatrixAlu[3:0];
+
+   // Branch opcodes are 2xh
+   logic is_branch;
+   assign is_branch = (opcode[7:4] == 4'h2);
+
    // Temporary values
    logic [DATA_W-1:0] temp1;
    logic [DATA_W-1:0] temp2;
@@ -179,6 +215,9 @@ module Execution (
             address <= '0;
             temp1 <= '0;
             temp2 <= '0;
+            wb_state <= WB_DISPATCH;
+            bus_out <= '0;
+            bus_drive <= 1'b0;
 
             // Zero internal registers
             InternalReg[0] <= '0;
@@ -201,6 +240,7 @@ module Execution (
                DECODE: begin // Decode the instruction
                   nRead <= 1'b1;   // Release bus
                   ex_state <= EX_IDLE;
+                  wb_state <= WB_DISPATCH;
                   if (opcode == 8'hFF) begin
                         state <= HALT;
                   end else begin
@@ -227,7 +267,10 @@ module Execution (
                               temp1 <= Dataout;
                               nRead <= 1'b1;   // release bus before next read
                            end
-                           if (src2[7]) begin   // If in register: begin src2 resolution
+                           if (opcode == MScaleImm) begin   // src2 is the immediate itself, no read
+                              temp2 <= {{(DATA_W-8){1'b0}}, src2};
+                              ex_state <= EX_READY;
+                           end else if (src2[7]) begin   // If in register: begin src2 resolution
                               temp2 <= InternalReg[src2[1:0]];
                               ex_state <= EX_READY;   // Skip wait
                            end else begin   // If in memory: issue the read and advance to EX_WAIT2
@@ -255,17 +298,66 @@ module Execution (
                         end
                   endcase
                end
-               WRITEBACK: begin  // Write the result to the destination register
-                  pc_next <= pc_inc;
-                  pc_we <= 1'b1;
-                  state <= FETCH;
-                  nRead <= 1'b0;
-                  // InstrMem = 1, so upper nibble of address = 4'h1
-                  address <= {InstrMem[3:0], pc_inc[LOCAL_W-1:0]};
+               WRITEBACK: begin  // Dispatch to an ALU, collect the result, advance the PC
+                  case (wb_state)
+                     WB_DISPATCH: begin   // Branches have no ALU work (Stage 2a: not taken yet)
+                        if (is_branch) begin
+                           wb_state <= WB_PC_ADV;
+                        end else begin    // Write opcode to AluStatusIn (offset 0)
+                           address <= {alu_id, AluStatusIn[LOCAL_W-1:0]};
+                           bus_out <= {{(DATA_W-8){1'b0}}, opcode};
+                           bus_drive <= 1'b1;
+                           nWrite <= 1'b0;
+                           wb_state <= WB_ALU_S1;
+                        end
+                     end
+                     WB_ALU_S1: begin   // Write temp1 to ALU_Source1 (offset 2)
+                        address <= {alu_id, ALU_Source1[LOCAL_W-1:0]};
+                        bus_out <= temp1;
+                        wb_state <= WB_ALU_S2;
+                     end
+                     WB_ALU_S2: begin   // Write temp2 to ALU_Source2 (offset 3)
+                        address <= {alu_id, ALU_Source2[LOCAL_W-1:0]};
+                        bus_out <= temp2;
+                        wb_state <= WB_ALU_TRIG;
+                     end
+                     WB_ALU_TRIG: begin   // Write to ALU_Result (offset 4): ALU computes on the negedge
+                        address <= {alu_id, ALU_Result[LOCAL_W-1:0]};
+                        bus_out <= '0;
+                        wb_state <= WB_ALU_WAIT;
+                     end
+                     WB_ALU_WAIT: begin   // Release the bus and read ALU_Result
+                        bus_drive <= 1'b0;
+                        nWrite <= 1'b1;
+                        nRead <= 1'b0;
+                        wb_state <= WB_ALU_READ;
+                     end
+                     WB_ALU_READ: begin   // ALU is driving its result: sample it
+                        nRead <= 1'b1;
+                        if (dest[7]) begin   // Register destination
+                           InternalReg[dest[1:0]] <= Dataout;
+                        end
+                        // Memory destinations: Stage 2b
+                        wb_state <= WB_PC_ADV;
+                     end
+                     WB_PC_ADV: begin   // Point at the next instruction
+                        pc_next <= pc_inc;
+                        pc_we <= 1'b1;
+                        state <= FETCH;
+                        nRead <= 1'b0;
+                        // InstrMem = 1, so upper nibble of address = 4'h1
+                        address <= {InstrMem[3:0], pc_inc[LOCAL_W-1:0]};
+                        wb_state <= WB_DISPATCH;
+                     end
+                     default: begin
+                        wb_state <= WB_DISPATCH;
+                     end
+                  endcase
                end
                HALT: begin // Halt the processor
                   nRead <= 1'b1;
                   nWrite <= 1'b1;
+                  bus_drive <= 1'b0;
                end
                default: begin
                   state <= FETCH;

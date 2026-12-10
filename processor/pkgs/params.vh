@@ -50,21 +50,23 @@ parameter Iadd = 8'h10;
 parameter Isub = 8'h11;
 parameter Imult = 8'h12;
 parameter Idiv = 8'h13;
+parameter BNE = 8'h20;
 parameter BEQ = 8'h21;
 parameter BLT = 8'h22;
+parameter BGT = 8'h23;
 
 // Instructions
 // add the data at location 0 to the data at location 1 and place result in location 2
 parameter Instruct1 = 32'h 03_02_00_01; // Add first matrix to second matrix store in memory
 parameter Instruct2 = 32'h 06_03_00_0a; // Scale matrix 1 by whats in location A store in memory
-parameter Instruct3 = 32'h 10_10_0a_0b; // Add 16 bit numbers in location a to b store in temp register
+parameter Instruct3 = 32'h 10_80_0a_0b; // Add 16 bit numbers in location a to b store in temp register
 parameter Instruct4 = 32'h 04_04_03_00; // Subtract the first matrix from the result in step 2 and store the result somewhere else in memory. 
 parameter Instruct5 = 32'h 22_01_04_03; // If mem04 < mem03 goto 7 (Step 7 would be the next step)
 
 parameter Instruct6 = 32'h 05_05_02_00; // Transpose the result from step 1 store in memory
 parameter Instruct7 = 32'h 21_81_08_05; // If mem 4 !- mem 8 goto step 6 
 
-parameter Instruct8 = 32'h 07_11_03_08; // ScaleImm the result in step 2 by the result from step 3 store in a matrix register
+parameter Instruct8 = 32'h 07_81_03_08; // ScaleImm the result in step 2 by the result from step 3 store in a matrix register
 parameter Instruct9 = 32'h 00_06_04_05; // Multiply the result from step 4 by the result in step 5, store in memory. 4x4 * 4x4
 
 parameter Instruct10 = 32'h 12_0a_01_00; // Multiply the integer value in memory location 0 to location 1. Store it in memory location 0x0A
